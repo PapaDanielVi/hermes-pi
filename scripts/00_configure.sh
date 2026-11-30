@@ -52,6 +52,7 @@ CLAUDE_DELEGATE_PORT="$(env_get "$ENV_FILE" CLAUDE_DELEGATE_PORT)"
 # ── Validators ────────────────────────────────────────────────
 valid_repo_url() { [[ "$1" =~ ^https://github\.com/[^/]+/[^/]+/?$ ]]; }
 valid_user_ids() { [[ "$1" =~ ^[0-9]+(,[0-9]+)*$ ]]; }
+valid_stt_lang() { [[ "$1" =~ ^[a-z]{2}$ || "$1" == "haw" || "$1" == "yue" ]]; }
 
 write_env() {
   # Write the file fresh so it stays tidy, then lock it down.
@@ -213,7 +214,46 @@ if prompt_yesno "Enable voice mode? (send voice notes to the bot and get voice r
     *)
       info "Local Whisper — no API key needed. Model '${HERMES_STT_MODEL:-base}' downloads on the first voice note." ;;
   esac
-  prompt_value "STT language code (e.g. en, fa; leave blank for auto-detect)" HERMES_STT_LANGUAGE "$HERMES_STT_LANGUAGE"
+  echo "  STT language hint (helps Whisper on short voice notes):"
+  echo "    1) auto  (auto-detect any language)"
+  echo "    2) en    (English)"
+  echo "    3) fa    (Persian / Farsi)"
+  echo "    4) es    (Spanish)"
+  echo "    5) fr    (French)"
+  echo "    6) de    (German)"
+  echo "    7) ar    (Arabic)"
+  echo "    8) tr    (Turkish)"
+  echo "    9) ru    (Russian)"
+  echo "    Or type any 2-letter Whisper code (e.g. zh, ja, it, pt)"
+  _lang_default="${HERMES_STT_LANGUAGE:-auto}"
+  while :; do
+    _lang_choice=""
+    prompt_value "STT language [1-9 or code]" _lang_choice "$_lang_default"
+    _lang_norm="$(printf '%s' "$_lang_choice" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+    case "$_lang_norm" in
+      1|auto|none|"") HERMES_STT_LANGUAGE=""; break ;;
+      2|english)      HERMES_STT_LANGUAGE="en"; break ;;
+      3|persian|farsi) HERMES_STT_LANGUAGE="fa"; break ;;
+      4|spanish)      HERMES_STT_LANGUAGE="es"; break ;;
+      5|french)       HERMES_STT_LANGUAGE="fr"; break ;;
+      6|german)       HERMES_STT_LANGUAGE="de"; break ;;
+      7|arabic)       HERMES_STT_LANGUAGE="ar"; break ;;
+      8|turkish)      HERMES_STT_LANGUAGE="tr"; break ;;
+      9|russian)      HERMES_STT_LANGUAGE="ru"; break ;;
+      *)
+        if valid_stt_lang "$_lang_norm"; then
+          HERMES_STT_LANGUAGE="$_lang_norm"
+          break
+        fi
+        warn "Invalid language '$_lang_choice'. Pick 1-9, 'auto', or a 2-letter code (e.g. en, fa, de)."
+        ;;
+    esac
+  done
+  if [[ -n "$HERMES_STT_LANGUAGE" ]]; then
+    info "STT language set to '$HERMES_STT_LANGUAGE'."
+  else
+    info "STT language set to auto-detect."
+  fi
   prompt_value "TTS provider [edge/elevenlabs/openai/piper]" HERMES_TTS_PROVIDER "${HERMES_TTS_PROVIDER:-edge}"
   case "${HERMES_TTS_PROVIDER}" in
     elevenlabs)
