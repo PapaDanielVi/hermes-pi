@@ -143,6 +143,7 @@ Voice mode (set by `00_configure.sh` Step 4; voice is on by default):
 - `HERMES_VOICE_ENABLED` — 1 to enable, 0 to disable
 - `HERMES_STT_PROVIDER` — `local` (default), `groq`, or `openai`
 - `HERMES_STT_MODEL` — Whisper model size; default `base`, use `tiny` on low-RAM boards
+- `HERMES_STT_LANGUAGE` - Optional Whisper language hint (empty = auto-detect; ISO-639-1 code like `en`, `fa`)
 - `HERMES_TTS_PROVIDER` — `edge` (default), `elevenlabs`, `openai`, or `piper`
 - `HERMES_TTS_VOICE` — Edge voice name; default `en-US-AriaNeural`
 - `GROQ_API_KEY` — Only needed when `HERMES_STT_PROVIDER=groq`
@@ -160,9 +161,12 @@ Dev tools / coding delegation (set by `00_configure.sh` Step 5; off by default):
   entry by `02_hermes_init.sh` when `HERMES_INSTALL_DEV_TOOLS=1`.
 
 Voice STT/TTS run inside the `nousresearch/hermes-agent` container (no sidecar
-service). The container image already includes ffmpeg and faster-whisper. The Whisper
-model (~150 MB for `base`) downloads automatically on the first voice note and is
-cached in `~/.hermes/cache/huggingface` via `HF_HOME` in `docker-compose.yml`.
+service). ffmpeg is baked into the image, while `faster-whisper` (`stt-whisper`),
+`edge-tts`, `piper`, and `elevenlabs` (`tts-premium`) are opt-in PM extras installed
+by `scripts/04_hermes_start.sh` via `hermes pm install --extra ...` into persistent
+generations under `/opt/data/installs`. The Whisper model (~150 MB for `base`)
+downloads automatically on the first voice note and is cached in
+`~/.hermes/cache/huggingface` via `HF_HOME` in `docker-compose.yml`.
 
 ## GitHub Memory Layout
 

@@ -11,11 +11,13 @@ voice:
   max_recording_seconds: 120
 
 # Speech-to-text: transcribes incoming Telegram voice notes.
-# provider "local" runs faster-whisper inside the container — no API key needed.
+# provider "local" uses faster-whisper (installed via `hermes pm install --extra stt-whisper`).
+# language "" enables auto-detect; set an ISO-639-1 code (e.g. "en", "fa") to hint a language.
 # On 2-4 GB boards consider STT_MODEL=tiny to reduce RAM usage.
 stt:
   enabled: true
   provider: "{{STT_PROVIDER}}"
+  language: "{{STT_LANGUAGE}}"
   local:
     model: "{{STT_MODEL}}"
 

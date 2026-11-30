@@ -40,6 +40,7 @@ ANTIGRAVITY_CONTEXT_LENGTH="$(env_get "$ENV_FILE" ANTIGRAVITY_CONTEXT_LENGTH)"
 HERMES_VOICE_ENABLED="$(env_get "$ENV_FILE" HERMES_VOICE_ENABLED)"
 HERMES_STT_PROVIDER="$(env_get "$ENV_FILE" HERMES_STT_PROVIDER)"
 HERMES_STT_MODEL="$(env_get "$ENV_FILE" HERMES_STT_MODEL)"
+HERMES_STT_LANGUAGE="$(env_get "$ENV_FILE" HERMES_STT_LANGUAGE)"
 HERMES_TTS_PROVIDER="$(env_get "$ENV_FILE" HERMES_TTS_PROVIDER)"
 HERMES_TTS_VOICE="$(env_get "$ENV_FILE" HERMES_TTS_VOICE)"
 GROQ_API_KEY="$(env_get "$ENV_FILE" GROQ_API_KEY)"
@@ -86,6 +87,7 @@ write_env() {
     echo "HERMES_VOICE_ENABLED=${HERMES_VOICE_ENABLED}"
     echo "HERMES_STT_PROVIDER=${HERMES_STT_PROVIDER}"
     echo "HERMES_STT_MODEL=${HERMES_STT_MODEL}"
+    echo "HERMES_STT_LANGUAGE=${HERMES_STT_LANGUAGE}"
     echo "HERMES_TTS_PROVIDER=${HERMES_TTS_PROVIDER}"
     echo "HERMES_TTS_VOICE=${HERMES_TTS_VOICE}"
     echo "# Cloud voice API keys (only needed when STT/TTS provider is not local/edge)"
@@ -211,6 +213,7 @@ if prompt_yesno "Enable voice mode? (send voice notes to the bot and get voice r
     *)
       info "Local Whisper — no API key needed. Model '${HERMES_STT_MODEL:-base}' downloads on the first voice note." ;;
   esac
+  prompt_value "STT language code (e.g. en, fa; leave blank for auto-detect)" HERMES_STT_LANGUAGE "$HERMES_STT_LANGUAGE"
   prompt_value "TTS provider [edge/elevenlabs/openai/piper]" HERMES_TTS_PROVIDER "${HERMES_TTS_PROVIDER:-edge}"
   case "${HERMES_TTS_PROVIDER}" in
     elevenlabs)
@@ -247,6 +250,7 @@ DASHBOARD="${DASHBOARD:-1}"
 HERMES_VOICE_ENABLED="${HERMES_VOICE_ENABLED:-1}"
 HERMES_STT_PROVIDER="${HERMES_STT_PROVIDER:-local}"
 HERMES_STT_MODEL="${HERMES_STT_MODEL:-base}"
+HERMES_STT_LANGUAGE="${HERMES_STT_LANGUAGE:-}"
 HERMES_TTS_PROVIDER="${HERMES_TTS_PROVIDER:-edge}"
 HERMES_TTS_VOICE="${HERMES_TTS_VOICE:-en-US-AriaNeural}"
 GROQ_API_KEY="${GROQ_API_KEY:-}"

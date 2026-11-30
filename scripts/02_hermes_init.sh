@@ -33,6 +33,7 @@ _config_inputs() {
   echo "${HERMES_VOICE_ENABLED:-1}"
   echo "${HERMES_STT_PROVIDER:-local}"
   echo "${HERMES_STT_MODEL:-base}"
+  echo "${HERMES_STT_LANGUAGE:-}"
   echo "${HERMES_TTS_PROVIDER:-edge}"
   echo "${HERMES_TTS_VOICE:-en-US-AriaNeural}"
   echo "${OPENROUTER_MODEL:-poolside/laguna-m.1:free}"
@@ -101,6 +102,7 @@ if [[ ! -f "$CONFIG_FILE" || -z "$stored_hash" || "$current_hash" != "$stored_ha
     sed \
       -e "s|{{STT_PROVIDER}}|${HERMES_STT_PROVIDER:-local}|g" \
       -e "s|{{STT_MODEL}}|${HERMES_STT_MODEL:-base}|g" \
+      -e "s|{{STT_LANGUAGE}}|${HERMES_STT_LANGUAGE:-}|g" \
       -e "s|{{TTS_PROVIDER}}|${HERMES_TTS_PROVIDER:-edge}|g" \
       -e "s|{{TTS_VOICE}}|${HERMES_TTS_VOICE:-en-US-AriaNeural}|g" \
       "$REPO_DIR/config/voice.yaml.template" >> "$CONFIG_FILE"

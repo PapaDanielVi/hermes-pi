@@ -199,11 +199,9 @@ The agy OAuth session is stored under `~/.hermes/.gemini/antigravity-cli/` and i
 
 ## Voice mode
 
-The installer enables voice mode by default. No API keys or extra packages are
-needed: transcription runs via [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-inside the Hermes container (the `base` Whisper model, ~150 MB, downloads on the first
-voice note), and replies are synthesised by Microsoft Edge TTS (free, cloud-based)
-then converted to OGG/Opus by ffmpeg — both already in the official image.
+The installer enables voice mode by default. No API keys are needed: `scripts/04_hermes_start.sh` installs Hermes's `stt-whisper` ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)) and `edge-tts` PM extras into `/opt/data/installs` (persisted across restarts and image updates). The `base` Whisper model (~150 MB) downloads on the first voice note, and replies are synthesised by Microsoft Edge TTS then converted to OGG/Opus by the baked-in ffmpeg.
+
+Leave `HERMES_STT_LANGUAGE` empty for Whisper auto-detect, or set an ISO-639-1 code (such as `fa` for Persian or `en` for English) during Step 4 of `./install.sh` or in `.env`.
 
 Voice replies are off by default so text conversations are unaffected. Toggle per
 chat at runtime:

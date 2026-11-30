@@ -29,21 +29,55 @@ docker compose pull
 info "Starting Hermes gateway..."
 docker compose up -d
 
-# ── Optional: Google Antigravity OAuth provider (agy + plugin) ─
-antigravity_signed_in=0
-if [[ "${HERMES_ANTIGRAVITY_ENABLED:-0}" == "1" ]]; then
-    info "Waiting for Hermes container bootstrap..."
-    container_ready=0
+# Wait for stage2 UID remap / container bootstrap whenever post-start
+# provisioning needs to exec inside the container.
+wait_for_container() {
+    local ready=0
     for _ in {1..15}; do
         if docker compose exec -T hermes hermes --version >/dev/null 2>&1; then
-            container_ready=1
+            ready=1
             break
         fi
         sleep 2
     done
-    if [[ "$container_ready" -eq 0 ]]; then
+    if [[ "$ready" -eq 0 ]]; then
         error "Hermes container did not become ready in time. Check: docker compose logs hermes"
     fi
+}
+
+needs_restart=0
+
+# ── Optional: Voice mode PM extras (faster-whisper / TTS) ─────
+# nousresearch/hermes-agent:stable does not bake faster-whisper, edge-tts,
+# piper, or elevenlabs into /opt/hermes/.venv; they are opt-in PM extras
+# installed into persistent generations under /opt/data/installs. Installing
+# them here and restarting ensures the gateway imports them on boot instead of
+# failing transcription with "could not be transcribed".
+if [[ "${HERMES_VOICE_ENABLED:-1}" == "1" ]]; then
+    voice_extras=()
+    case "${HERMES_STT_PROVIDER:-local}" in
+        local) voice_extras+=(--extra stt-whisper) ;;
+    esac
+    case "${HERMES_TTS_PROVIDER:-edge}" in
+        edge)       voice_extras+=(--extra edge-tts) ;;
+        piper)      voice_extras+=(--extra piper) ;;
+        elevenlabs) voice_extras+=(--extra tts-premium) ;;
+    esac
+
+    if (( ${#voice_extras[@]} > 0 )); then
+        info "Waiting for Hermes container bootstrap..."
+        wait_for_container
+        info "Ensuring Hermes voice extras are installed (${voice_extras[*]})..."
+        docker compose exec -T hermes hermes pm install "${voice_extras[@]}"
+        needs_restart=1
+    fi
+fi
+
+# ── Optional: Google Antigravity OAuth provider (agy + plugin) ─
+antigravity_signed_in=0
+if [[ "${HERMES_ANTIGRAVITY_ENABLED:-0}" == "1" ]]; then
+    info "Waiting for Hermes container bootstrap..."
+    wait_for_container
 
     # Install Google's official agy binary into /opt/data/.local/bin (mounted
     # from ~/.hermes/.local/bin), which is already on PATH inside the image and
@@ -80,17 +114,18 @@ if [[ "${HERMES_ANTIGRAVITY_ENABLED:-0}" == "1" ]]; then
         info "antigravity-oauth plugin already installed; ensuring it is enabled..."
         docker compose exec -T hermes hermes plugins enable antigravity-oauth
     fi
+    needs_restart=1
+fi
 
-    # Restart so the gateway loads the newly installed plugin and agy binary.
-    info "Restarting Hermes gateway to load antigravity-oauth..."
+# Restart once if voice extras or provider plugins were installed/updated so
+# the supervised gateway boots on the updated PM generation and plugin set.
+if [[ "$needs_restart" -eq 1 ]]; then
+    info "Restarting Hermes gateway to load updated extras and plugins..."
     docker compose restart hermes
-    for _ in {1..15}; do
-        if docker compose exec -T hermes hermes --version >/dev/null 2>&1; then
-            break
-        fi
-        sleep 2
-    done
+    wait_for_container
+fi
 
+if [[ "${HERMES_ANTIGRAVITY_ENABLED:-0}" == "1" ]]; then
     auth_status_out="$(docker compose exec -T hermes hermes auth status antigravity-oauth 2>&1 || true)"
     if grep -qi "Unknown provider" <<< "$auth_status_out"; then
         error "antigravity-oauth plugin did not register with Hermes: $auth_status_out"
