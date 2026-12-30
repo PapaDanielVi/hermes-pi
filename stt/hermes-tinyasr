@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Telegram TinyASR STT runner for Hermes Agent (command STT provider).
+
+Downloads and caches quantized INT4 Zipformer models from Hugging Face
+(TelegramMessenger/TinyASR) on first use, decodes incoming audio via ffmpeg to
+16 kHz mono float32 PCM, runs optional spoken language ID via tinylid when
+language is "auto", and transcribes via tinyasr-cli.
+
+Zero third-party Python dependencies (standard library only).
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+HF_MODEL_BASE = os.environ.get(
+    "TINYASR_MODEL_BASE_URL",
+    "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models",
+).rstrip("/")
+
+SHARED_VAD = "silero_vad.onnx"
+SHARED_PARA = "tinypar.tpar"
+SHARED_LID = "tinylid.bin"
+
+# Maps ISO language codes (lowercased) -> (pack_basename, tinyasr_lang_code).
+# Pack names match TelegramMessenger/TinyASR/models/*.tzf.gz.
+LANG_TO_PACK: dict[str, tuple[str, str]] = {
+    "en": ("en-ru-uk.tzf", "en"),
+    "ru": ("en-ru-uk.tzf", "ru"),
+    "uk": ("en-ru-uk.tzf", "uk"),
+    "fa": ("fa.tzf", "fa"),
+    "es": ("en-es-it-pt.tzf", "es"),
+    "it": ("en-es-it-pt.tzf", "it"),
+    "pt": ("en-es-it-pt.tzf", "pt"),
+    "fr": ("fr-de.tzf", "fr"),
+    "de": ("fr-de.tzf", "de"),
+    "ar": ("ar.tzf", "ar"),
+    "tr": ("tr-az.tzf", "tr"),
+    "az": ("tr-az.tzf", "az"),
+    "zh": ("zh.tzf", "zh"),
+    "yue": ("yue.tzf", "yue"),
+    "ja": ("ja.tzf", "ja"),
+    "ko": ("ko.tzf", "ko"),
+    "hi": ("hi-mr-ur.tzf", "hi"),
+    "mr": ("hi-mr-ur.tzf", "mr"),
+    "ur": ("hi-mr-ur.tzf", "ur"),
+    "nl": ("nl-sv-no-da-is-af.tzf", "nl"),
+    "sv": ("nl-sv-no-da-is-af.tzf", "sv"),
+    "no": ("nl-sv-no-da-is-af.tzf", "no"),
+    "da": ("nl-sv-no-da-is-af.tzf", "da"),
+    "is": ("nl-sv-no-da-is-af.tzf", "is"),
+    "af": ("nl-sv-no-da-is-af.tzf", "af"),
+    "pl": ("pl-cs-sk.tzf", "pl"),
+    "cs": ("pl-cs-sk.tzf", "cs"),
+    "sk": ("pl-cs-sk.tzf", "sk"),
+    "bg": ("bg-sr-hr-bs-sl-mk.tzf", "bg"),
+    "sr": ("bg-sr-hr-bs-sl-mk.tzf", "sr"),
+    "hr": ("bg-sr-hr-bs-sl-mk.tzf", "hr"),
+    "bs": ("bg-sr-hr-bs-sl-mk.tzf", "bs"),
+    "sl": ("bg-sr-hr-bs-sl-mk.tzf", "sl"),
+    "mk": ("bg-sr-hr-bs-sl-mk.tzf", "mk"),
+    "ro": ("ro-sq.tzf", "ro"),
+    "sq": ("ro-sq.tzf", "sq"),
+    "hu": ("hu-fi-et.tzf", "hu"),
+    "fi": ("hu-fi-et.tzf", "fi"),
+    "et": ("hu-fi-et.tzf", "et"),
+    "id": ("id-ms.tzf", "id"),
+    "ms": ("id-ms.tzf", "ms"),
+    "vi": ("vi.tzf", "vi"),
+    "th": ("th-lo.tzf", "th"),
+    "lo": ("th-lo.tzf", "lo"),
+    "el": ("el.tzf", "el"),
+    "he": ("he.tzf", "he"),
+    "ka": ("ka-hy.tzf", "ka"),
+    "hy": ("ka-hy.tzf", "hy"),
+    "kk": ("kk-ky.tzf", "kk"),
+    "ky": ("kk-ky.tzf", "ky"),
+    "uz": ("uz.tzf", "uz"),
+    "tg": ("tg.tzf", "tg"),
+    "tk": ("tk.tzf", "tk"),
+    "tt": ("tt-ba.tzf", "tt"),
+    "ba": ("tt-ba.tzf", "ba"),
+    "be": ("be.tzf", "be"),
+    "lt": ("lt-lv.tzf", "lt"),
+    "lv": ("lt-lv.tzf", "lv"),
+    "mn": ("mn.tzf", "mn"),
+    "am": ("am.tzf", "am"),
+    "bn": ("bn.tzf", "bn"),
+    "gu": ("gu-bn-pa-si-or-as.tzf", "gu"),
+    "pa": ("gu-bn-pa-si-or-as.tzf", "pa"),
+    "si": ("gu-bn-pa-si-or-as.tzf", "si"),
+    "or": ("gu-bn-pa-si-or-as.tzf", "or"),
+    "as": ("gu-bn-pa-si-or-as.tzf", "as"),
+    "ta": ("ta-te-kn-ml.tzf", "ta"),
+    "te": ("ta-te-kn-ml.tzf", "te"),
+    "kn": ("ta-te-kn-ml.tzf", "kn"),
+    "ml": ("ta-te-kn-ml.tzf", "ml"),
+    "my": ("my.tzf", "my"),
+    "km": ("en-km.tzf", "km"),
+    "ku": ("ku.tzf", "ku-Sorani"),
+    "ku-sorani": ("ku.tzf", "ku-Sorani"),
+    "ku-kurmanji": ("ku.tzf", "ku-Kurmanji"),
+}
+
+
+def cache_dir() -> Path:
+    explicit = os.environ.get("TINYASR_CACHE_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    hermes_home = os.environ.get("HERMES_HOME", "").strip()
+    if hermes_home:
+        return Path(hermes_home) / "cache" / "tinyasr"
+    return Path.home() / ".hermes" / "cache" / "tinyasr"
+
+
+def resolve_cli() -> str:
+    sibling = Path(__file__).resolve().parent / "tinyasr-cli"
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
+    found = shutil.which("tinyasr-cli")
+    if found:
+        return found
+    raise RuntimeError("tinyasr-cli binary not found (re-run ./install.sh to build it)")
+
+
+def ensure_model_file(filename: str) -> Path:
+    """Ensure an uncompressed model asset exists in cache, downloading .gz from HF if missing."""
+    root = cache_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    dest = root / filename
+    if dest.is_file() and dest.stat().st_size > 0:
+        return dest
+
+    url = f"{HF_MODEL_BASE}/{filename}.gz"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{filename}.", dir=str(root))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "hermes-pi-tinyasr/1.0"})
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            with gzip.GzipFile(fileobj=resp) as gz, open(tmp_path, "wb") as out:
+                shutil.copyfileobj(gz, out, length=1024 * 1024)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def normalize_lang(raw: str | None) -> str:
+    if not raw:
+        return "auto"
+    cleaned = raw.strip().lower().replace("_", "-")
+    if cleaned in ("", "auto", "none"):
+        return "auto"
+    if cleaned in LANG_TO_PACK:
+        return cleaned
+    base = cleaned.split("-", 1)[0]
+    if base in LANG_TO_PACK:
+        return base
+    return "auto"
+
+
+def resolve_pack_and_lang(lang: str) -> tuple[str, str]:
+    override_pack = os.environ.get("TINYASR_MODEL_PACK", "").strip()
+    pack, code = LANG_TO_PACK.get(lang, LANG_TO_PACK["en"])
+    if override_pack:
+        pack = override_pack[:-3] if override_pack.endswith(".gz") else override_pack
+    return pack, code
+
+
+def decode_to_pcm_f32le(input_path: Path) -> bytes:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg not found on PATH; required to decode audio for TinyASR")
+    proc = subprocess.run(
+        [
+            ffmpeg,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(input_path),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "-",
+        ],
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg decode failed ({proc.returncode}): {detail}")
+    return proc.stdout
+
+
+def detect_language(cli: str, pcm: bytes, vad_path: Path, threads: int) -> str:
+    lid_path = ensure_model_file(SHARED_LID)
+    candidates = ",".join(sorted({code for _, code in LANG_TO_PACK.values()}))
+    proc = subprocess.run(
+        [cli, "detect", str(lid_path), str(vad_path), candidates, str(threads)],
+        input=pcm,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"tinylid detect failed ({proc.returncode}): {detail}")
+    detected = proc.stdout.decode("utf-8", errors="replace").strip()
+    return normalize_lang(detected) if detected else "en"
+
+
+def join_tinyasr_pieces(raw_stdout: str) -> str:
+    """Join JSON word arrays emitted by tinyasr-cli into clean UTF-8 text."""
+    parts: list[str] = []
+    for line in raw_stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            words = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(words, list):
+            continue
+        for item in words:
+            if not isinstance(item, dict):
+                continue
+            text = str(item.get("text") or "")
+            if not text:
+                continue
+            join = bool(item.get("join"))
+            if parts and not join and not parts[-1].endswith(("\n", " ")):
+                parts.append(" ")
+            parts.append(text)
+    return "".join(parts).strip()
+
+
+def prefetch_models(lang: str) -> None:
+    ensure_model_file(SHARED_VAD)
+    ensure_model_file(SHARED_PARA)
+    ensure_model_file(SHARED_LID)
+    if lang == "auto":
+        # Pre-fetch English pack so auto-detect has a warm default; other packs download on first use.
+        pack, _ = resolve_pack_and_lang("en")
+        ensure_model_file(pack)
+    else:
+        pack, _ = resolve_pack_and_lang(lang)
+        ensure_model_file(pack)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Transcribe audio with Telegram TinyASR")
+    parser.add_argument("input_path", nargs="?", help="Input audio file path")
+    parser.add_argument("--language", default="auto", help="Language code (e.g. en, fa) or 'auto'")
+    parser.add_argument("--output", default="", help="Optional output file path")
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=int(os.environ.get("TINYASR_THREADS", str(min(4, max(1, os.cpu_count() or 2))))),
+        help="Worker threads for TinyASR",
+    )
+    parser.add_argument("--prefetch", action="store_true", help="Pre-download models and exit")
+    args = parser.parse_args()
+
+    lang = normalize_lang(args.language)
+    if args.prefetch:
+        prefetch_models(lang)
+        return 0
+
+    if not args.input_path:
+        parser.error("input_path is required unless --prefetch is set")
+
+    audio_path = Path(args.input_path)
+    if not audio_path.is_file():
+        print(f"hermes-tinyasr: audio file not found: {audio_path}", file=sys.stderr)
+        return 1
+
+    cli = resolve_cli()
+    pcm = decode_to_pcm_f32le(audio_path)
+    if not pcm:
+        return 0
+
+    vad_path = ensure_model_file(SHARED_VAD)
+    para_path = ensure_model_file(SHARED_PARA)
+
+    if lang == "auto":
+        lang = detect_language(cli, pcm, vad_path, args.threads)
+
+    pack, lang_code = resolve_pack_and_lang(lang)
+    model_path = ensure_model_file(pack)
+
+    proc = subprocess.run(
+        [cli, "transcribe", str(model_path), str(vad_path), lang_code, str(para_path), str(args.threads)],
+        input=pcm,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        print(f"hermes-tinyasr: transcribe failed ({proc.returncode}): {detail}", file=sys.stderr)
+        return 1
+
+    transcript = join_tinyasr_pieces(proc.stdout.decode("utf-8", errors="replace"))
+    if args.output:
+        Path(args.output).write_text(transcript + ("\n" if transcript else ""), encoding="utf-8")
+    if transcript:
+        print(transcript)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

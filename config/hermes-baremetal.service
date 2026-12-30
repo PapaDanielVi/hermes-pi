@@ -1,0 +1,24 @@
+[Unit]
+Description=Hermes Agent Gateway (Bare Metal)
+After=network-online.target hermes-browser.service
+Wants=network-online.target hermes-browser.service
+
+[Service]
+Type=simple
+User={{HERMES_USER}}
+WorkingDirectory={{HERMES_HOME_DIR}}
+Environment="HOME={{HERMES_HOME_DIR}}"
+Environment="HERMES_HOME={{HERMES_HOME_DIR}}/.hermes"
+Environment="HF_HOME={{HERMES_HOME_DIR}}/.hermes/cache/huggingface"
+Environment="PATH={{HERMES_HOME_DIR}}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart={{HERMES_BIN}} gateway run
+# Best-effort memory sync on graceful stop (leading '-' keeps stop non-fatal).
+ExecStopPost=-/usr/bin/env REPO_DIR={{REPO_DIR}} /bin/bash {{REPO_DIR}}/memory/sync.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

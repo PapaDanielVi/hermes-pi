@@ -8,9 +8,11 @@
 # Run as a regular user with sudo access, NOT as root.
 #
 # Usage:
-#   ./install.sh                 # asks local vs remote
-#   ./install.sh --local         # force local mode
-#   ./install.sh --remote        # force remote mode
+#   ./install.sh                            # asks local vs remote, Docker vs bare metal
+#   ./install.sh --local                    # force local mode
+#   ./install.sh --remote                   # force remote mode
+#   ./install.sh --docker                   # force Docker runtime mode
+#   ./install.sh --baremetal                # force bare-metal (non-Docker) runtime mode
 #   ./install.sh --local --noninteractive   # use existing .env, no prompts
 set -euo pipefail
 
@@ -23,11 +25,14 @@ source "$REPO_DIR/scripts/lib/common.sh"
 # ── Parse args ────────────────────────────────────────────────
 MODE=""
 NONINTERACTIVE=0
+RUNTIME_OVERRIDE=""
 for arg in "$@"; do
   case "$arg" in
-    --local)          MODE="local" ;;
-    --remote)         MODE="remote" ;;
-    --noninteractive) NONINTERACTIVE=1 ;;
+    --local)                 MODE="local" ;;
+    --remote)                MODE="remote" ;;
+    --docker)                RUNTIME_OVERRIDE="docker" ;;
+    --baremetal|--bare-metal) RUNTIME_OVERRIDE="baremetal" ;;
+    --noninteractive)        NONINTERACTIVE=1 ;;
     -h|--help)
       grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) error "Unknown argument: $arg (try --help)" ;;
@@ -57,7 +62,9 @@ fi
 # ──────────────────────────────────────────────────────────────
 run_local() {
   # Build / validate .env. Non-interactive runs just validate what is present.
-  HERMES_NONINTERACTIVE="$NONINTERACTIVE" bash "$REPO_DIR/scripts/00_configure.sh"
+  HERMES_NONINTERACTIVE="$NONINTERACTIVE" \
+    HERMES_RUNTIME_MODE_OVERRIDE="$RUNTIME_OVERRIDE" \
+    bash "$REPO_DIR/scripts/00_configure.sh"
 
   # Hardware / OS pre-flight (writes HERMES_MEM_LIMIT into .env).
   bash "$REPO_DIR/scripts/00_preflight.sh"
@@ -93,7 +100,7 @@ run_remote() {
 
   # Collect config on this machine so prompting happens on the laptop.
   note "First, let's configure Hermes (this runs on your laptop)."
-  bash "$REPO_DIR/scripts/00_configure.sh"
+  HERMES_RUNTIME_MODE_OVERRIDE="$RUNTIME_OVERRIDE" bash "$REPO_DIR/scripts/00_configure.sh"
 
   echo
   note "Now the SSH details for the Raspberry Pi."
@@ -151,7 +158,9 @@ run_remote() {
 # ──────────────────────────────────────────────────────────────
 print_summary() {
   local where="$1" target="${2:-}" ssh_opts_str="${3:-}"
-  local tg_token prov_a prov_o prov_ag ag_model voice_enabled gh_repo gh_token dev_tools
+  local runtime_mode tg_token prov_a prov_o prov_ag ag_model voice_enabled gh_repo gh_token dev_tools
+  runtime_mode="$(env_get "$REPO_DIR/.env" HERMES_RUNTIME_MODE)"
+  runtime_mode="${runtime_mode:-docker}"
   tg_token="$(env_get "$REPO_DIR/.env" TELEGRAM_BOT_TOKEN)"
   prov_a="$(env_get "$REPO_DIR/.env" ANTHROPIC_API_KEY)"
   prov_o="$(env_get "$REPO_DIR/.env" OPENROUTER_API_KEY)"
@@ -168,9 +177,26 @@ print_summary() {
     tty_prefix="ssh -t ${ssh_opts_str} ${target} "
   fi
 
+  local hermes_cmd agy_models_cmd restart_cmd logs_cmd
+  if [[ "$runtime_mode" == "baremetal" ]]; then
+    hermes_cmd="hermes"
+    agy_models_cmd="agy models"
+    restart_cmd="sudo systemctl restart hermes"
+    logs_cmd="journalctl -u hermes -f"
+  else
+    hermes_cmd="docker exec -it hermes hermes"
+    agy_models_cmd="docker exec -it -u hermes -e HOME=/opt/data hermes agy models"
+    if [[ "$where" == "remote" ]]; then
+      restart_cmd="docker compose -f ~/hermes-pi/docker-compose.yml restart hermes"
+    else
+      restart_cmd="docker compose restart hermes"
+    fi
+    logs_cmd="docker compose logs -f hermes"
+  fi
+
   echo
   info "═══════════════════════════════════════════════════"
-  info "  Installation complete!"
+  info "  Installation complete! (runtime: $runtime_mode)"
   info ""
   if [[ "$where" == "remote" ]]; then
     info "  Hermes is installed on $target."
@@ -180,10 +206,16 @@ print_summary() {
     info "  Hermes is running on this machine."
   fi
   info ""
-  info "  Configure the agent directly inside the container:"
-  info "    docker exec -it hermes hermes config"
-  info "    docker exec -it hermes bash      # plain shell fallback"
-  info "  Logs:  docker compose logs -f hermes"
+  if [[ "$runtime_mode" == "baremetal" ]]; then
+    info "  Configure the agent directly on the Pi:"
+    info "    hermes config"
+    info "  Update Hermes:  hermes update && sudo systemctl restart hermes"
+  else
+    info "  Configure the agent directly inside the container:"
+    info "    docker exec -it hermes hermes config"
+    info "    docker exec -it hermes bash      # plain shell fallback"
+  fi
+  info "  Logs:  $logs_cmd"
   info "  Browser server:  journalctl -u hermes-browser -f"
   if [[ "${voice_enabled:-1}" == "1" ]]; then
     info ""
@@ -196,39 +228,39 @@ print_summary() {
     info "  Google Antigravity OAuth is enabled (agy CLI + antigravity-oauth plugin installed)."
     info "  Finish the one-time Google sign-in, then pick a model from your plan:"
     info "    1) Sign in (prints a Google URL to open on your laptop; paste the code back):"
-    info "         ${tty_prefix}docker exec -it hermes hermes auth add antigravity-oauth"
+    info "         ${tty_prefix}${hermes_cmd} auth add antigravity-oauth"
     info "    2) List exact model IDs available on your plan:"
-    info "         ${tty_prefix}docker exec -it -u hermes -e HOME=/opt/data hermes agy models"
+    info "         ${tty_prefix}${agy_models_cmd}"
     if [[ -n "$ag_model" ]]; then
       info "    3) Default model is set to '$ag_model' (change anytime with hermes config set model.default '<id>')."
       info "       Restart Hermes after sign-in:"
     else
       info "    3) Set your default model and restart Hermes:"
-      info "         ${tty_prefix}docker exec -it hermes hermes config set model.default '<exact-model-id>'"
+      info "         ${tty_prefix}${hermes_cmd} config set model.default '<exact-model-id>'"
     fi
-    if [[ "$where" == "remote" ]]; then
-      info "         ${prefix}docker compose -f ~/hermes-pi/docker-compose.yml restart hermes"
+    if [[ "$runtime_mode" == "baremetal" ]]; then
+      info "         ${tty_prefix}${restart_cmd}"
     else
-      info "         docker compose restart hermes"
+      info "         ${prefix}${restart_cmd}"
     fi
     info "  Check status or quota anytime:"
-    info "    ${tty_prefix}docker exec -it hermes hermes auth status antigravity-oauth"
-    info "    ${tty_prefix}docker exec -it hermes hermes usage --provider antigravity-oauth"
+    info "    ${tty_prefix}${hermes_cmd} auth status antigravity-oauth"
+    info "    ${tty_prefix}${hermes_cmd} usage --provider antigravity-oauth"
   fi
 
   if [[ -z "$prov_a" && -z "$prov_o" && "${prov_ag:-0}" != "1" ]]; then
     info ""
     warn "  No LLM provider was set. Add one, then restart:"
-    warn "    ${tty_prefix}docker exec -it hermes hermes config   # set provider key"
+    warn "    ${tty_prefix}${hermes_cmd} config   # set provider key"
     warn "    (or re-run ./install.sh to add the key to .env)"
-    warn "    docker compose restart hermes"
+    warn "    $restart_cmd"
   fi
   if [[ -z "$tg_token" ]]; then
     info ""
     warn "  No Telegram channel was set. Add it, then restart:"
-    warn "    ${prefix}docker exec -it hermes hermes config   # set Telegram bot token + users"
+    warn "    ${tty_prefix}${hermes_cmd} config   # set Telegram bot token + users"
     warn "    (or re-run ./install.sh to add it to .env)"
-    warn "    docker compose restart hermes"
+    warn "    $restart_cmd"
   fi
 
   if [[ -z "$gh_repo" || -z "$gh_token" ]]; then

@@ -1,0 +1,20 @@
+[Unit]
+Description=Hermes Agent Dashboard (Bare Metal, loopback only)
+After=network-online.target hermes.service
+Wants=hermes.service
+
+[Service]
+Type=simple
+User={{HERMES_USER}}
+WorkingDirectory={{HERMES_HOME_DIR}}
+Environment="HOME={{HERMES_HOME_DIR}}"
+Environment="HERMES_HOME={{HERMES_HOME_DIR}}/.hermes"
+Environment="PATH={{HERMES_HOME_DIR}}/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart={{HERMES_BIN}} dashboard --host 127.0.0.1 --no-open
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

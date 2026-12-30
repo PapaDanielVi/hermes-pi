@@ -11,15 +11,22 @@ voice:
   max_recording_seconds: 120
 
 # Speech-to-text: transcribes incoming Telegram voice notes.
+# provider "tinyasr" (default) uses Telegram's TinyASR INT4 Zipformer (~30-38 MiB, ~120 MiB RAM).
 # provider "local" uses faster-whisper (installed via `hermes pm install --extra stt-whisper`).
 # language "" enables auto-detect; set an ISO-639-1 code (e.g. "en", "fa") to hint a language.
-# On 2-4 GB boards consider STT_MODEL=tiny to reduce RAM usage.
 stt:
   enabled: true
   provider: "{{STT_PROVIDER}}"
   language: "{{STT_LANGUAGE}}"
   local:
     model: "{{STT_MODEL}}"
+  providers:
+    tinyasr:
+      type: command
+      command: "hermes-tinyasr {input_path} --language {language}"
+      language: "{{STT_CMD_LANGUAGE}}"
+      output_format: txt
+      timeout: 120
 
 # Text-to-speech: spoken replies sent as native Telegram voice bubbles.
 # ffmpeg (included in the Hermes image) converts MP3 -> OGG/Opus automatically.

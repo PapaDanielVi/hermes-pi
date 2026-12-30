@@ -31,7 +31,7 @@ _config_inputs() {
   echo "${TELEGRAM_ALLOWED_USERS:-}"
   echo "${BROWSER_SERVER_PORT:-5555}"
   echo "${HERMES_VOICE_ENABLED:-1}"
-  echo "${HERMES_STT_PROVIDER:-local}"
+  echo "${HERMES_STT_PROVIDER:-tinyasr}"
   echo "${HERMES_STT_MODEL:-base}"
   echo "${HERMES_STT_LANGUAGE:-}"
   echo "${HERMES_TTS_PROVIDER:-edge}"
@@ -99,10 +99,12 @@ if [[ ! -f "$CONFIG_FILE" || -z "$stored_hash" || "$current_hash" != "$stored_ha
   # Append voice/STT/TTS config when voice mode is enabled.
   if [[ "${HERMES_VOICE_ENABLED:-1}" == "1" ]]; then
     info "Voice mode enabled — appending voice/STT/TTS config…"
+    STT_CMD_LANGUAGE="${HERMES_STT_LANGUAGE:-auto}"
     sed \
-      -e "s|{{STT_PROVIDER}}|${HERMES_STT_PROVIDER:-local}|g" \
+      -e "s|{{STT_PROVIDER}}|${HERMES_STT_PROVIDER:-tinyasr}|g" \
       -e "s|{{STT_MODEL}}|${HERMES_STT_MODEL:-base}|g" \
       -e "s|{{STT_LANGUAGE}}|${HERMES_STT_LANGUAGE:-}|g" \
+      -e "s|{{STT_CMD_LANGUAGE}}|${STT_CMD_LANGUAGE}|g" \
       -e "s|{{TTS_PROVIDER}}|${HERMES_TTS_PROVIDER:-edge}|g" \
       -e "s|{{TTS_VOICE}}|${HERMES_TTS_VOICE:-en-US-AriaNeural}|g" \
       "$REPO_DIR/config/voice.yaml.template" >> "$CONFIG_FILE"
@@ -152,6 +154,32 @@ fi
 if [[ -f "$HERMES_HOME/skills/browser-search.md" ]]; then
   rm -f "$HERMES_HOME/skills/browser-search.md"
   info "Removed legacy ~/.hermes/skills/browser-search.md (replaced by local-browser/SKILL.md)."
+fi
+
+# ── Bare-metal: sync Hermes runtime env vars into ~/.hermes/.env ─
+# In Docker mode docker-compose.yml passes these via environment:. On bare metal
+# Hermes loads them from ~/.hermes/.env. Only non-empty values from repo .env
+# overwrite existing entries (so keys added via `hermes config` stay intact),
+# and host-only secrets like GITHUB_TOKEN are never copied here.
+if [[ "${HERMES_RUNTIME_MODE:-docker}" == "baremetal" ]]; then
+  HERMES_ENV_FILE="$HERMES_HOME/.env"
+  umask 077
+  touch "$HERMES_ENV_FILE"
+  for _var in \
+    TELEGRAM_BOT_TOKEN TELEGRAM_ALLOWED_USERS \
+    ANTHROPIC_API_KEY OPENROUTER_API_KEY \
+    ANTIGRAVITY_COMMAND ANTIGRAVITY_CONTEXT_LENGTH \
+    GROQ_API_KEY ELEVENLABS_API_KEY VOICE_TOOLS_OPENAI_KEY; do
+    _val="${!_var:-}"
+    if [[ -n "$_val" ]]; then
+      env_set "$HERMES_ENV_FILE" "$_var" "$_val"
+    fi
+  done
+  env_set "$HERMES_ENV_FILE" ANTIGRAVITY_WORKSPACE_RULES "${ANTIGRAVITY_WORKSPACE_RULES:-1}"
+  env_set "$HERMES_ENV_FILE" HF_HOME "$HERMES_HOME/cache/huggingface"
+  env_set "$HERMES_ENV_FILE" HERMES_DASHBOARD_HOST "127.0.0.1"
+  chmod 600 "$HERMES_ENV_FILE"
+  info "Synced Hermes runtime environment to $HERMES_ENV_FILE (permissions 600)."
 fi
 
 # ── Install .gitignore for ~/.hermes ─────────────────────────

@@ -35,7 +35,7 @@ Telegram ──► Hermes Gateway (Docker) ──► LLM (Anthropic / OpenRouter
 ```
 
 Two separate processes run alongside each other (plus an optional third for Claude Code delegation):
-1. **Hermes** in Docker (`docker-compose up -d`) with built-in keyless `web_search`/`web_extract`, built-in headless Chromium (`browser_exec` over CDP), `terminal`, file tools, memory, skills, cron, and kanban
+1. **Hermes** in Docker (`docker-compose up -d`) or natively on bare metal (`hermes.service`, no Docker required), with built-in keyless `web_search`/`web_extract`, built-in headless Chromium (`browser_exec` over CDP), `terminal`, file tools, memory, skills, cron, and kanban
 2. **Local Playwright browser fallback** as a systemd service (`browser_server.py` on `127.0.0.1:5555`), launched lazily on demand and reaped when idle
 
 Hermes uses its native `web_search`, `web_extract`, and `browser_exec` tools first. The `~/.hermes/skills/local-browser/SKILL.md` skill also teaches Hermes to fall back to the local Playwright + stealth server on `127.0.0.1:5555` via `terminal` if keyless search hits rate limits or a site blocks standard requests.
@@ -53,8 +53,10 @@ hermes-pi/
 ├── config/
 │   ├── config.yaml.template     ← copied to ~/.hermes/config.yaml
 │   ├── voice.yaml.template      ← voice/STT/TTS config (appended when enabled)
-│   ├── skill-browser.md         ← copied to ~/.hermes/skills/
-│   └── hermes.service           ← systemd unit (optional, for auto start/stop)
+│   ├── skill-browser.md         ← copied to ~/.hermes/skills/local-browser/SKILL.md
+│   ├── hermes.service           ← systemd unit (Docker mode)
+│   ├── hermes-baremetal.service ← systemd unit (bare-metal mode)
+│   └── hermes-dashboard.service ← loopback dashboard unit (bare-metal mode)
 ├── browser/
 │   ├── browser_server.py        ← FastAPI + Playwright search/fetch server
 │   ├── requirements.txt
@@ -63,6 +65,10 @@ hermes-pi/
 │   ├── sync.sh                  ← git push per-user memory snapshots
 │   ├── export_sessions.py       ← dumps state.db per Telegram user
 │   └── cron_setup.sh            ← installs the cron job
+├── stt/
+│   ├── tinyasr_cli.c            ← native C CLI over Telegram TinyASR (libtinyasr.a)
+│   ├── hermes-tinyasr           ← Hermes command STT runner + HF model cache
+│   └── build_tinyasr.sh         ← builds tinyasr-cli and prefetches models
 └── mcp/
     ├── claude_delegate_server.py ← MCP server wrapping the Claude Code CLI
     ├── requirements.txt
@@ -119,9 +125,10 @@ Where is Hermes being installed?
   2) A remote Pi over SSH (I'll ask for IP/port/user)
 ```
 
-Then it prompts for everything it needs and writes `.env` for you. The Telegram
-channel and the LLM provider are both **skippable**: press skip and configure them
-later from inside the container (see below). The GitHub memory repo is required.
+Then it prompts for everything it needs and writes `.env` for you:
+
+- **Runtime mode (Step 1/6):** choose **Docker** (default, isolated container) or **Bare metal** (installs Hermes natively on the Pi host via the official stable installer and systemd, skipping Docker completely). You can also pass `./install.sh --docker` or `./install.sh --baremetal`.
+- Telegram channel, GitHub memory backup, LLM provider, voice mode, and optional dev tools. Telegram, GitHub backup, and LLM provider are all skippable.
 
 **Remote mode** collects the same config on your laptop, then copies the repo and
 `.env` to the Pi over SSH and runs the local installer there. Nothing listens for
@@ -199,9 +206,12 @@ The agy OAuth session is stored under `~/.hermes/.gemini/antigravity-cli/` and i
 
 ## Voice mode
 
-The installer enables voice mode by default. No API keys are needed: `scripts/04_hermes_start.sh` installs Hermes's `stt-whisper` ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)) and `edge-tts` PM extras into `/opt/data/installs` (persisted across restarts and image updates). The `base` Whisper model (~150 MB) downloads on the first voice note, and replies are synthesised by Microsoft Edge TTS then converted to OGG/Opus by the baked-in ffmpeg.
+The installer enables voice mode by default with no API keys required:
 
-Leave `HERMES_STT_LANGUAGE` empty for Whisper auto-detect, or set an ISO-639-1 code (such as `fa` for Persian or `en` for English) during Step 4 of `./install.sh` or in `.env`.
+- **STT (speech-to-text):** defaults to Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) ([TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)), an Apache-2.0 quantized INT4 Zipformer engine (~30 to 38 MiB per language pack, ~120 MiB RAM, ARM64 NEON SIMD, punctuation + Silero VAD + TinyLID auto language detection across 75 languages). `stt/build_tinyasr.sh` builds `tinyasr-cli` into `~/.hermes/.local/bin` and wires it into Hermes via `stt.providers.tinyasr` (`type: command`), working in both Docker and bare-metal modes. You can still choose `local` (faster-whisper), `groq`, or `openai` during install if preferred.
+- **TTS (text-to-speech):** defaults to Microsoft Edge TTS (`edge-tts` PM extra installed into `/opt/data/installs`), converted to OGG/Opus by `ffmpeg`.
+
+Leave `HERMES_STT_LANGUAGE` empty for automatic language detection (`tinylid`), or pick/type an ISO-639-1 code (such as `fa` for Persian or `en` for English) during Step 5 of `./install.sh` or in `.env`.
 
 Voice replies are off by default so text conversations are unaffected. Toggle per
 chat at runtime:
@@ -358,9 +368,18 @@ Sync runs every 30 minutes via cron. Use `hermes-stop.sh` for graceful shutdown.
 
 ## Updating Hermes
 
+Docker mode:
+
 ```bash
 docker compose pull
 docker compose up -d
+```
+
+Bare-metal mode:
+
+```bash
+hermes update
+sudo systemctl restart hermes
 ```
 
 ---
@@ -386,8 +405,10 @@ systemctl is-enabled hermes.service hermes-browser.service
 ## Logs and dashboard
 
 ```bash
-docker compose logs -f hermes                       # Live container + dashboard logs
-tail -F ~/.hermes/logs/gateways/default/current     # Rotated gateway log (survives restarts)
+docker compose logs -f hermes                       # Docker mode: container + dashboard logs
+tail -F ~/.hermes/logs/gateways/default/current     # Docker mode: rotated gateway log
+journalctl -u hermes -f                             # Bare-metal mode: gateway logs
+journalctl -u hermes-dashboard -f                   # Bare-metal mode: dashboard logs
 journalctl -u hermes-browser -f                     # Local Playwright fallback server
 crontab -l                                          # Memory sync schedule
 ```
